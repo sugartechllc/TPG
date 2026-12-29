@@ -8,6 +8,7 @@ Read tpg sensors (ina219, bme280 and tpg), and send to CHORDS.
 import time
 import sys
 import json
+import termios
 
 from ina219 import INA219
 from ina219 import DeviceRangeError
@@ -160,17 +161,35 @@ if __name__ == '__main__':
     # Start the CHORDS sender thread
     tochords.startSender()
 
+    tpg_options = {"device": config["tpg"]["device"]}
     if "baud" in config["tpg"]:
-        tpg = tpg.TPG(device=config["tpg"]["device"], baud=config["tpg"]["baud"])
-    else:
-        tpg = tpg.TPG(device=config["tpg"]["device"])
+        tpg_options["baud"] = config["tpg"]["baud"]
+
+    # The tpg connection. None when the serial port needs to be (re)opened.
+    gauge = None
 
     while True:
-        # Get the tpg reading
-        tpg_data = tpg.reading()
+        # Get the tpg reading. If the serial port fails, carry on without the
+        # tpg values, and try to reopen the port on the next pass.
+        tpg_data = {}
+        try:
+            if gauge is None:
+                gauge = tpg.TPG(**tpg_options)
+            tpg_data = gauge.reading()
+        except (OSError, termios.error) as e:
+            # serial.SerialException is an OSError, but pyserial can also
+            # let termios.error through when the device disappears.
+            print("Unable to get reading from TPG: " + str(e))
+            if gauge is not None:
+                gauge.close()
+                gauge = None
 
         # Make a chords variable dict to send to chords
         chords_record = make_chords_vars(tpg_data, new_keys)
+
+        # Use the system time if the tpg did not provide one
+        if "at" not in chords_record["vars"]:
+            chords_record["vars"]["at"] = timestamp()
 
         # Add in other variables
 

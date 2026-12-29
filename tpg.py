@@ -9,9 +9,13 @@ TPG abstraction
 import re
 import sys
 import argparse
+import time
 import serial
 
 verbose = False
+
+# The longest time (seconds) to wait for a complete response to a command.
+RESPONSE_TIMEOUT = 10
 
 class TPG(object):
     """
@@ -30,10 +34,21 @@ class TPG(object):
         self.ser.open()
         self.config()
 
+    def close(self):
+        """
+        Close the serial port, ignoring errors from a device that has gone away.
+        """
+        try:
+            self.ser.close()
+        except OSError as ex:
+            print("Error closing", self.device + ":", ex)
+
     def write(self, data):
         """
-        Write to tpg
+        Write to tpg. Pending input is discarded first, so that a late
+        response to an earlier command is not taken as the response to this one.
         """
+        self.ser.reset_input_buffer()
         if verbose:
             print("write <" + data +">")
         self.ser.write((data+'\r').encode('UTF-8'))
@@ -186,21 +201,29 @@ class TPG(object):
     def readline(self, timeout=1):
         """
         Return the next available line, converted to a string.
-        Leading and trailing whitespace is stripped.
+        Leading and trailing whitespace is stripped. An empty string is
+        returned on timeout, or if the line is corrupted.
         """
         self.ser.timeout = timeout
         l = self.ser.readline()
-        l = l.decode('UTF-8').strip()
-        return(l)
+        try:
+            return l.decode('UTF-8').strip()
+        except UnicodeDecodeError:
+            print("Ignoring corrupted line from tpg:", l)
+            return ''
 
     def readlines(self, timeout=1, firsttimeout=None):
         """
         Specify firsttimeout if you want a longet timeoput for the first line. This is
         useful for reading back from commands that take a while to execute, such as the MEAS
         command.
+
+        Lines are collected until the '>' prompt is received. If it has not arrived
+        within RESPONSE_TIMEOUT seconds, whatever has been received is returned.
         """
         lines = []
         lineno = 0
+        deadline = time.monotonic() + RESPONSE_TIMEOUT
         while True:
             if lineno == 0:
                 if firsttimeout:
@@ -213,6 +236,9 @@ class TPG(object):
             if l != '':
                 lines.append(l)
             if l == '>':
+                break
+            if time.monotonic() >= deadline:
+                print("Timeout waiting for tpg response, received:", lines)
                 break
             lineno = lineno + 1
 
